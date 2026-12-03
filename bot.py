@@ -1,5 +1,6 @@
 import csv
 import os
+import sys
 import re
 import logging
 import asyncio
@@ -12,7 +13,6 @@ from telegram.ext import (
     ContextTypes,
 )
 
-# ==================== НАСТРОЙКИ ====================
 TOKEN = os.getenv("BOT_TOKEN")
 DB_FILE = "bd.csv"
 
@@ -23,7 +23,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ==================== РАБОТА С БАЗОЙ ====================
 def ensure_db_exists():
     if not os.path.exists(DB_FILE):
         with open(DB_FILE, "w", encoding="utf-8", newline="") as f:
@@ -44,14 +43,9 @@ def load_existing() -> set:
 
 
 def parse_line(line: str) -> tuple[str, str] | None:
-    """
-    Парсим строку вида:
-    @Meeloqq - https://t.me/nft/TamaGadget-428
-    """
     line = line.strip()
     if not line or line.startswith("#"):
         return None
-
     match = re.match(r"(@\w+)\s*[-–—]\s*(https?://\S+)", line)
     if match:
         return match.group(1), match.group(2)
@@ -59,32 +53,18 @@ def parse_line(line: str) -> tuple[str, str] | None:
 
 
 def camel_to_title(name: str) -> str:
-    """
-    CamelCase → Title Case с пробелами
-    MythMask → Myth Mask
-    UFCStrike → U F C Strike
-    TamaGadget → Tama Gadget
-    """
     return re.sub(r'(?<!^)(?=[A-Z])', ' ', name).strip()
 
 
 def parse_nft_url(url: str) -> tuple[str, str] | None:
-    """
-    Из URL https://t.me/nft/TamaGadget-428
-    достаём:
-      gift_name  = Tama Gadget
-      gift_number = 428
-    """
     match = re.search(r'/nft/([A-Za-z0-9]+)-(\d+)', url)
     if not match:
         return None
     raw_name = match.group(1)
     number = match.group(2)
-    gift_name = camel_to_title(raw_name)
-    return gift_name, number
+    return camel_to_title(raw_name), number
 
 
-# ==================== ХЕНДЛЕРЫ ====================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Привет!\n\n"
@@ -98,7 +78,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     document = update.message.document
-
     if not document.file_name.lower().endswith(".txt"):
         await update.message.reply_text("Нужен файл с расширением .txt")
         return
@@ -142,47 +121,29 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def baza(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_db_exists()
-
     if os.path.getsize(DB_FILE) <= 20:
         await update.message.reply_text("База пока пустая.")
         return
 
-    # Читаем внутреннюю базу и переформатируем
     output_rows = []
     with open(DB_FILE, "r", encoding="utf-8") as f:
         reader = csv.reader(f)
-        next(reader, None)  # пропускаем заголовок
-
+        next(reader, None)
         for row in reader:
             if len(row) < 2:
                 continue
-
-            owner_raw = row[0].strip()
+            username = row[0].strip().lstrip("@")
             nft_url = row[1].strip()
-
-            # username без @
-            username = owner_raw.lstrip("@")
-
             parsed = parse_nft_url(nft_url)
             if not parsed:
-                # если не смогли распарсить — пропускаем
                 continue
-
             gift_name, gift_number = parsed
-
-            output_rows.append([
-                username,
-                gift_name,
-                gift_number,
-                nft_url,
-                "baza"
-            ])
+            output_rows.append([username, gift_name, gift_number, nft_url, "baza"])
 
     if not output_rows:
-        await update.message.reply_text("Не удалось сформировать базу (нет валидных записей).")
+        await update.message.reply_text("Не удалось сформировать базу.")
         return
 
-    # Пишем финальный файл
     with open("baza.csv", "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["username", "gift_name", "gift_number", "gift_url", "source"])
@@ -195,18 +156,34 @@ async def baza(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# ==================== ЗАПУСК ====================
 def main():
-    if not TOKEN:
-        raise ValueError("Переменная окружения BOT_TOKEN не установлена!")
+    print("=== Starting bot ===")
+    print(f"Python: {sys.version}")
 
+    if not TOKEN:
+        print("ERROR: BOT_TOKEN is missing!")
+        raise ValueError("BOT_TOKEN не установлен")
+
+    print("BOT_TOKEN found")
     ensure_db_exists()
 
-    # Фикс для Python 3.10+ / Render
     try:
-        asyncio.get_event_loop()
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError
     except RuntimeError:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        print("New event loop created")
 
     app = Application.builder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("baza", baza))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+
+    print("Starting polling...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
