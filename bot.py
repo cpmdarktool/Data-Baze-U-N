@@ -2,6 +2,7 @@ import csv
 import os
 import re
 import logging
+import asyncio
 from telegram import Update
 from telegram.ext import (
     Application,
@@ -12,10 +13,9 @@ from telegram.ext import (
 )
 
 # ==================== НАСТРОЙКИ ====================
-TOKEN = os.getenv("BOT_TOKEN")          # Токен берём из переменной окружения
+TOKEN = os.getenv("BOT_TOKEN")
 DB_FILE = "bd.csv"
 
-# Логирование
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
@@ -23,9 +23,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ==================== РАБОТА С БАЗОЙ ====================
 def ensure_db_exists():
-    """Создаём файл базы с заголовками, если его ещё нет"""
     if not os.path.exists(DB_FILE):
         with open(DB_FILE, "w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
@@ -33,12 +31,11 @@ def ensure_db_exists():
 
 
 def load_existing() -> set:
-    """Загружаем уже существующие пары (owner, nft)"""
     existing = set()
     if os.path.exists(DB_FILE):
         with open(DB_FILE, "r", encoding="utf-8") as f:
             reader = csv.reader(f)
-            next(reader, None)  # пропускаем заголовок
+            next(reader, None)
             for row in reader:
                 if len(row) >= 2:
                     existing.add((row[0].strip(), row[1].strip()))
@@ -46,22 +43,16 @@ def load_existing() -> set:
 
 
 def parse_line(line: str) -> tuple[str, str] | None:
-    """
-    Парсим строку вида:
-    @Meeloqq - https://t.me/nft/TamaGadget-428
-    """
     line = line.strip()
     if not line or line.startswith("#"):
         return None
 
-    # Поддерживаем разные виды дефисов и пробелов
     match = re.match(r"(@\w+)\s*[-–—]\s*(https?://\S+)", line)
     if match:
         return match.group(1), match.group(2)
     return None
 
 
-# ==================== ХЕНДЛЕРЫ ====================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Привет!\n\n"
@@ -120,11 +111,10 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def baza(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ensure_db_exists()
 
-    if os.path.getsize(DB_FILE) <= 20:  # только заголовок
+    if os.path.getsize(DB_FILE) <= 20:
         await update.message.reply_text("База пока пустая.")
         return
 
-    # Создаём копию с удобным именем
     with open(DB_FILE, "r", encoding="utf-8") as src, \
          open("baza.csv", "w", encoding="utf-8", newline="") as dst:
         dst.write(src.read())
@@ -136,12 +126,18 @@ async def baza(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# ==================== ЗАПУСК ====================
 def main():
     if not TOKEN:
         raise ValueError("Переменная окружения BOT_TOKEN не установлена!")
 
     ensure_db_exists()
+
+    # Фикс для Python 3.10+ / Render
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
     app = Application.builder().token(TOKEN).build()
 
@@ -150,7 +146,7 @@ def main():
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
 
     logger.info("Бот запущен...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
 
 if __name__ == "__main__":
